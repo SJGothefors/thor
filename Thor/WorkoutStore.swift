@@ -32,10 +32,14 @@ struct Workout: Codable, Identifiable {
     var entries: [String: [TrainingSet]] = [:]
     var completed: Set<String> = []
     var suggestedSetIDs: Set<UUID> = []
+    var cardioMinutes: Int?
+
+    static let cardioRange = 1...90
 
     var recordedExercises: Set<String> { completed.union(entries.keys) }
     var exerciseCount: Int { recordedExercises.count }
     var setCount: Int { entries.values.reduce(0) { $0 + $1.count } }
+    var hasActivity: Bool { exerciseCount > 0 || cardioMinutes != nil }
 
     func sets(for exercise: Exercise) -> [TrainingSet] { entries[exercise.id, default: []] }
 
@@ -45,7 +49,7 @@ struct Workout: Codable, Identifiable {
         self.date = date
     }
 
-    private enum CodingKeys: String, CodingKey { case id, day, date, entries, completed, suggestedSetIDs }
+    private enum CodingKeys: String, CodingKey { case id, day, date, entries, completed, suggestedSetIDs, cardioMinutes }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -55,6 +59,7 @@ struct Workout: Codable, Identifiable {
         entries = try container.decode([String: [TrainingSet]].self, forKey: .entries)
         completed = try container.decodeIfPresent(Set<String>.self, forKey: .completed) ?? Set(entries.keys)
         suggestedSetIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .suggestedSetIDs) ?? []
+        cardioMinutes = try container.decodeIfPresent(Int.self, forKey: .cardioMinutes)
     }
 }
 
@@ -65,8 +70,26 @@ final class WorkoutStore: ObservableObject {
     enum CompletionResult { case updated, needsWeight, unavailable }
 
     private struct Storage: Codable {
-        var draft: Workout?
+        var mode = TrainingMode.his
+        var drafts: [TrainingMode: Workout] = [:]
         var history: [TrainingDay: [Workout]] = [:]
+
+        init() {}
+
+        private enum CodingKeys: String, CodingKey { case mode, drafts, history }
+        private enum LegacyKeys: String, CodingKey { case draft }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            mode = try container.decodeIfPresent(TrainingMode.self, forKey: .mode) ?? .his
+            drafts = try container.decodeIfPresent([TrainingMode: Workout].self, forKey: .drafts) ?? [:]
+            history = try container.decode([TrainingDay: [Workout]].self, forKey: .history)
+
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            if let draft = try legacy.decodeIfPresent(Workout.self, forKey: .draft), drafts[draft.day.mode] == nil {
+                drafts[draft.day.mode] = draft
+            }
+        }
     }
 
     private static let storageKey = "thor.workouts.v1"
@@ -85,16 +108,22 @@ final class WorkoutStore: ObservableObject {
         storage = data.flatMap { try? JSONDecoder().decode(Storage.self, from: $0) } ?? Storage()
     }
 
-    var active: Workout? { storage.draft }
+    var mode: TrainingMode { storage.mode }
+    var active: Workout? { storage.drafts[mode] }
+
+    func selectMode(_ mode: TrainingMode) {
+        guard mode != self.mode else { return }
+        storage.mode = mode
+    }
 
     var nextDay: TrainingDay {
-        let latest = TrainingDay.allCases.compactMap { history(for: $0).first }.max { $0.date < $1.date }
-        return latest?.day.next ?? .push
+        let latest = mode.days.compactMap { history(for: $0).first }.max { $0.date < $1.date }
+        return latest?.day.next ?? mode.days[0]
     }
 
     func start(_ day: TrainingDay, at date: Date = .now) {
-        guard active == nil else { return }
-        storage.draft = Workout(day: day, date: date)
+        guard active == nil, day.mode == mode else { return }
+        storage.drafts[mode] = Workout(day: day, date: date)
     }
 
     @discardableResult
@@ -104,7 +133,7 @@ final class WorkoutStore: ObservableObject {
         }
         let kept = draft.sets(for: exercise).filter { draft.suggestedSetIDs.remove($0.id) == nil }
         draft.entries[exercise.id] = kept.isEmpty ? nil : kept
-        storage.draft = draft
+        storage.drafts[mode] = draft
         return .updated
     }
 
@@ -124,7 +153,7 @@ final class WorkoutStore: ObservableObject {
         draft.entries[exercise.id] = existing + added
         draft.suggestedSetIDs.formUnion(added.map(\.id))
         draft.completed.insert(exercise.id)
-        storage.draft = draft
+        storage.drafts[mode] = draft
         return .updated
     }
 
@@ -139,10 +168,11 @@ final class WorkoutStore: ObservableObject {
         draft.entries[exercise.id] = sets
         draft.suggestedSetIDs.remove(set.id)
         draft.completed.insert(exercise.id)
-        storage.draft = draft
+        storage.drafts[mode] = draft
     }
 
     private func editableDraft(on day: TrainingDay) -> Workout? {
+        guard day.mode == mode else { return nil }
         guard let active else { return Workout(day: day, date: .now) }
         return active.day == day ? active : nil
     }
@@ -153,14 +183,22 @@ final class WorkoutStore: ObservableObject {
         draft.entries[exercise.id] = sets.isEmpty ? nil : sets
         draft.suggestedSetIDs.remove(set.id)
         if sets.isEmpty { draft.completed.remove(exercise.id) }
-        storage.draft = draft
+        storage.drafts[mode] = draft
+    }
+
+    func saveCardio(minutes: Int?, on day: TrainingDay) {
+        guard day.cardioGoal != nil else { return }
+        if let minutes, !Workout.cardioRange.contains(minutes) { return }
+        guard var draft = minutes == nil ? active : editableDraft(on: day), draft.day == day else { return }
+        draft.cardioMinutes = minutes
+        storage.drafts[mode] = draft
     }
 
     func finish(at date: Date = .now) {
         guard var draft = active else { return }
         var updated = storage
-        updated.draft = nil
-        if draft.exerciseCount > 0 {
+        updated.drafts[mode] = nil
+        if draft.hasActivity {
             draft.date = date
             updated.history[draft.day] = Array(([draft] + history(for: draft.day)).prefix(Self.historyLimit))
         }
@@ -177,8 +215,9 @@ final class WorkoutStore: ObservableObject {
     }
 
     func progression(for exercise: Exercise, on day: TrainingDay) -> Progression {
-        let sessions = exercise.isCore
-            ? TrainingDay.allCases.flatMap { recentHistory(for: $0) }.sorted { $0.date > $1.date }
+        let isCore = day.mode.coreExercises.contains { $0.id == exercise.id }
+        let sessions = isCore
+            ? day.mode.days.flatMap { recentHistory(for: $0) }.sorted { $0.date > $1.date }
             : Array(recentHistory(for: day))
         let recentSets = sessions.map { $0.sets(for: exercise) }.filter { !$0.isEmpty }
         return Progression(exercise: exercise, recentSets: recentSets)

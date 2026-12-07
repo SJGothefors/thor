@@ -18,6 +18,7 @@ struct SetLogView: View {
     @State private var weight: Double?
     @State private var weightCeiling = 100.0
     @State private var weightStep = 2.5
+    @Environment(\.trainingAccent) private var accent
 
     private static let weightSteps = [0.01, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25]
 
@@ -82,7 +83,7 @@ struct SetLogView: View {
                             SetSummary(exercise: exercise, set: set, number: index + 1)
                             Image(systemName: "pencil")
                                 .font(.caption)
-                                .foregroundStyle(TrainingStyle.accent)
+                                .foregroundStyle(accent)
                                 .accessibilityHidden(true)
                         }
                         .padding(.leading, 8)
@@ -109,7 +110,7 @@ struct SetLogView: View {
                     .accessibilityLabel("Remove set \(index + 1)")
                     .accessibilityIdentifier("remove-set-\(index + 1)")
                 }
-                .background(editing?.id == set.id ? TrainingStyle.accent.opacity(0.1) : .clear,
+                .background(editing?.id == set.id ? accent.opacity(0.1) : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
                 if index + 1 < sets.count { Divider().padding(.leading, 8) }
             }
@@ -286,6 +287,7 @@ private struct ValueAdjuster: View {
     let canIncrease: Bool
     let decrease: () -> Void
     let increase: () -> Void
+    @Environment(\.trainingAccent) private var accent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -315,7 +317,7 @@ private struct ValueAdjuster: View {
         }
         .buttonStyle(.plain)
         .buttonRepeatBehavior(.enabled)
-        .foregroundStyle(available ? TrainingStyle.accent : .secondary.opacity(0.4))
+        .foregroundStyle(available ? accent : .secondary.opacity(0.4))
         .disabled(!available)
         .accessibilityLabel(label)
     }

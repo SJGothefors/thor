@@ -3,18 +3,22 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var store: WorkoutStore
     @State private var visibleDay: TrainingDay?
-    @State private var showHistory = false
+    @State private var showSettings = false
     @State private var choosingSessionEnd = false
     @State private var wasBackgrounded = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.trainingAccent) private var accent
 
     init(store: WorkoutStore) {
         self.store = store
         _visibleDay = State(initialValue: store.active?.day ?? store.nextDay)
     }
 
-    private var day: TrainingDay { visibleDay ?? store.active?.day ?? store.nextDay }
+    private var day: TrainingDay {
+        if let visibleDay, visibleDay.mode == store.mode { return visibleDay }
+        return store.active?.day ?? store.nextDay
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +27,7 @@ struct ContentView: View {
             sessionHeader
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
-                    ForEach(TrainingDay.allCases) { day in
+                    ForEach(store.mode.days) { day in
                         WorkoutPage(store: store, day: day)
                             .containerRelativeFrame(.horizontal)
                             .id(day)
@@ -37,7 +41,11 @@ struct ContentView: View {
             .scrollPosition(id: $visibleDay, anchor: .center)
         }
         .background(TrainingStyle.background.ignoresSafeArea())
-        .sheet(isPresented: $showHistory) { HistoryView(store: store, initialDay: day) }
+        .sheet(isPresented: $showSettings) { SettingsView(store: store, initialDay: day) }
+        .onChange(of: store.mode) { _, _ in
+            choosingSessionEnd = false
+            visibleDay = store.active?.day ?? store.nextDay
+        }
         .onChange(of: day) { _, _ in choosingSessionEnd = false }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -55,18 +63,18 @@ struct ContentView: View {
         HStack(spacing: 6) {
             Image(systemName: "bolt.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(TrainingStyle.accent)
+                .foregroundStyle(accent)
                 .accessibilityHidden(true)
             Text("Thor")
                 .font(.headline)
             Spacer()
-            Button { showHistory = true } label: {
-                Label("History", systemImage: "clock.arrow.circlepath")
+            Button { showSettings = true } label: {
+                Label("Settings", systemImage: "gearshape")
                     .font(.footnote.weight(.medium))
                     .frame(minHeight: 44)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(TrainingStyle.accent)
+            .foregroundStyle(accent)
         }
         .padding(.horizontal, 16)
         .background(TrainingStyle.panel)
@@ -104,7 +112,7 @@ struct ContentView: View {
     }
 
     private func finishSession() {
-        let hasWorkout = (store.active?.exerciseCount ?? 0) > 0
+        let hasWorkout = store.active?.hasActivity == true
         choosingSessionEnd = false
         store.finish()
         if hasWorkout { select(store.nextDay) }
@@ -161,11 +169,11 @@ struct ContentView: View {
         }
     }
 
-    private func sessionActionLabel(_ title: String, color: Color = TrainingStyle.accent) -> some View {
+    private func sessionActionLabel(_ title: String, color: Color? = nil) -> some View {
         Text(title.uppercased())
             .font(.caption2.weight(.semibold))
             .tracking(2.2)
-            .foregroundStyle(color)
+            .foregroundStyle(color ?? accent)
     }
 
     private func sessionStatusLabel(_ status: String) -> some View {
@@ -180,16 +188,15 @@ struct ContentView: View {
 private struct ActiveSessionEdge: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.trainingAccent) private var accent
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Rectangle()
-                .fill(.linearGradient(colors: [TrainingStyle.accent.opacity(0.16),
-                                              TrainingStyle.accent.opacity(0.58),
-                                              TrainingStyle.accent.opacity(0.16)],
+                .fill(.linearGradient(colors: [accent.opacity(0.16), accent.opacity(0.58), accent.opacity(0.16)],
                                       startPoint: .leading, endPoint: .trailing))
                 .frame(height: 1)
-                .shadow(color: TrainingStyle.accent.opacity(0.38), radius: 4, y: 1)
+                .shadow(color: accent.opacity(0.38), radius: 4, y: 1)
             if !reduceMotion && scenePhase == .active { SessionFlare() }
         }
         .allowsHitTesting(false)
@@ -199,6 +206,7 @@ private struct ActiveSessionEdge: View {
 
 private struct SessionFlare: View {
     @State private var travelsRight = false
+    @Environment(\.trainingAccent) private var accent
 
     var body: some View {
         GeometryReader { geometry in
@@ -206,7 +214,7 @@ private struct SessionFlare: View {
             let flareWidth = min(180, width * 0.55)
 
             Capsule()
-                .fill(.linearGradient(colors: [.clear, TrainingStyle.accent.opacity(0.64), .clear],
+                .fill(.linearGradient(colors: [.clear, accent.opacity(0.64), .clear],
                                       startPoint: .leading, endPoint: .trailing))
                 .frame(width: flareWidth, height: 3)
                 .blur(radius: 1.5)
@@ -225,6 +233,7 @@ private struct WorkoutPage: View {
     let day: TrainingDay
     @State private var expanded: String?
     @State private var awaitingPlanLoad: String?
+    @Environment(\.trainingAccent) private var accent
 
     private var draft: Workout? { store.active?.day == day ? store.active : nil }
     private var canLog: Bool { store.active == nil || draft != nil }
@@ -233,7 +242,12 @@ private struct WorkoutPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
                 group("Exercises", exercises: day.exercises)
-                group("Core", exercises: Exercise.core)
+                group(day.mode == .hers ? "Core (choose one)" : "Core", exercises: day.mode.coreExercises)
+                if let minutes = day.cardioGoal {
+                    CardioLogView(goal: minutes, logged: draft?.cardioMinutes, canLog: canLog) {
+                        store.saveCardio(minutes: $0, on: day)
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -290,7 +304,7 @@ private struct WorkoutPage: View {
                 } label: {
                     Image(systemName: complete ? "checkmark.circle.fill" : "circle")
                         .font(.body.weight(.medium))
-                        .foregroundStyle(complete ? TrainingStyle.accent : TrainingStyle.muted)
+                        .foregroundStyle(complete ? accent : TrainingStyle.muted)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }

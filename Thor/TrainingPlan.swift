@@ -1,16 +1,42 @@
 import Foundation
 
-enum TrainingDay: String, CaseIterable, Codable, Identifiable {
-    case push, pull, legs
+enum TrainingMode: String, CaseIterable, Codable, Identifiable {
+    case his, hers
 
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
+
+    var days: [TrainingDay] {
+        switch self {
+        case .his: [.push, .pull, .legs]
+        case .hers: [.glutes, .upper, .lower]
+        }
+    }
+
+    var coreExercises: [Exercise] { self == .his ? Exercise.core : Exercise.hersCore }
+}
+
+enum TrainingDay: String, CaseIterable, Codable, Identifiable {
+    case push, pull, legs, glutes, upper, lower
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    var mode: TrainingMode {
+        switch self {
+        case .push, .pull, .legs: .his
+        case .glutes, .upper, .lower: .hers
+        }
+    }
 
     var next: TrainingDay {
         switch self {
         case .push: .pull
         case .pull: .legs
         case .legs: .push
+        case .glutes: .upper
+        case .upper: .lower
+        case .lower: .glutes
         }
     }
 
@@ -19,6 +45,9 @@ enum TrainingDay: String, CaseIterable, Codable, Identifiable {
         case .push: "Chest, shoulders, triceps"
         case .pull: "Back, rear delts, biceps"
         case .legs: "Quads, glutes, hamstrings, calves"
+        case .glutes: "Glutes and hamstrings"
+        case .upper: "Back, shoulders and arms"
+        case .lower: "Glutes, quads and hamstrings"
         }
     }
 
@@ -27,6 +56,18 @@ enum TrainingDay: String, CaseIterable, Codable, Identifiable {
         case .push: Self.pushExercises
         case .pull: Self.pullExercises
         case .legs: Self.legExercises
+        case .glutes: Self.gluteExercises
+        case .upper: Self.upperExercises
+        case .lower: Self.lowerExercises
+        }
+    }
+
+    var cardioGoal: Int? {
+        switch self {
+        case .glutes: 10
+        case .upper: 20
+        case .lower: 15
+        case .push, .pull, .legs: nil
         }
     }
 
@@ -68,6 +109,28 @@ enum TrainingDay: String, CaseIterable, Codable, Identifiable {
         .init("standing-calf-raise", "Standing Calf Raise", .machine, 10...15),
         .init("seated-calf-raise", "Seated Calf Raise", .machine, 10...15)
     ]
+
+    private static let gluteExercises: [Exercise] = [
+        .init("hip-thrust", "Barbell Hip Thrust", .barbell, 8...12),
+        .init("split-squat", "Bulgarian Split Squat (each side)", .dumbbell, 8...12, sets: 2),
+        .init("leg-curl", "Seated Leg Curl", .machine, 10...15, sets: 2),
+        .init("hip-abduction", "Machine Hip Abduction", .machine, 12...20, sets: 2)
+    ]
+
+    private static let upperExercises: [Exercise] = [
+        .init("lat-pulldown", "Lat Pulldown", .cable, 8...12),
+        .init("seated-cable-row", "Seated Cable Row", .cable, 8...12),
+        .init("incline-dumbbell-press", "Incline Dumbbell Press", .dumbbell, 8...12, sets: 2),
+        .init("lateral-raise", "Dumbbell Lateral Raise", .dumbbell, 12...15, sets: 2),
+        .init("dumbbell-curl", "Dumbbell Curl", .dumbbell, 10...15, sets: 2),
+        .init("rope-pushdown", "Rope Triceps Pushdown", .cable, 10...15, sets: 2)
+    ]
+
+    private static let lowerExercises: [Exercise] = [
+        .init("romanian-deadlift", "Barbell Romanian Deadlift", .barbell, 8...12),
+        .init("leg-press", "Leg Press", .machine, 10...15),
+        .init("step-up", "Dumbbell Step-Up (each side)", .dumbbell, 8...12, sets: 2)
+    ]
 }
 
 struct Exercise: Identifiable {
@@ -95,15 +158,16 @@ struct Exercise: Identifiable {
     let name: String
     let equipment: Equipment
     let reps: ClosedRange<Int>
+    let targetSets: Int
 
-    init(_ id: String, _ name: String, _ equipment: Equipment, _ reps: ClosedRange<Int>) {
+    init(_ id: String, _ name: String, _ equipment: Equipment, _ reps: ClosedRange<Int>, sets: Int = 3) {
         self.id = id
         self.name = name
         self.equipment = equipment
         self.reps = reps
+        targetSets = sets
     }
 
-    static let targetSets = 3
     static let core: [Exercise] = [
         .init("dead-bug", "Dead Bug", .bodyweight, 8...12),
         .init("reverse-crunch", "Reverse Crunch", .bodyweight, 10...15),
@@ -111,7 +175,11 @@ struct Exercise: Identifiable {
         .init("cable-crunch", "Cable Crunch", .cable, 10...15)
     ]
 
-    var isCore: Bool { Self.core.contains { $0.id == id } }
+    static let hersCore: [Exercise] = [
+        .init("dead-bug", "Dead Bug (each side)", .bodyweight, 8...12, sets: 2),
+        .init("reverse-crunch", "Reverse Crunch", .bodyweight, 10...15, sets: 2),
+        .init("pallof-press", "Cable Pallof Press (each side)", .cable, 8...12, sets: 2)
+    ]
 
     func loadText(_ weight: Double) -> String {
         if equipment == .bodyweight && weight == 0 { return "Bodyweight" }
@@ -165,7 +233,7 @@ struct Progression: Equatable {
             action = .start
             sets = Array(repeating: SetGoal(reps: exercise.reps.lowerBound,
                                            weight: exercise.equipment == .bodyweight ? 0 : nil),
-                         count: Exercise.targetSets)
+                         count: exercise.targetSets)
             return
         }
 

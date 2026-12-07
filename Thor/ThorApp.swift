@@ -6,8 +6,10 @@ struct ThorApp: App {
 
     var body: some Scene {
         WindowGroup {
+            let accent = TrainingStyle.accent(for: store.mode)
             ContentView(store: store)
-                .tint(TrainingStyle.accent)
+                .environment(\.trainingAccent, accent)
+                .tint(accent)
         }
     }
 }
@@ -17,7 +19,18 @@ enum TrainingStyle {
     static let panel = Color(uiColor: .secondarySystemGroupedBackground)
     static let muted = Color.secondary
     static let fill = Color(uiColor: .quaternarySystemFill)
-    static let accent = Color(uiColor: .systemBlue)
+    static func accent(for mode: TrainingMode) -> Color {
+        guard mode == .hers else { return Color(uiColor: .systemBlue) }
+        return Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 1, green: 0.41, blue: 0.63, alpha: 1)
+                : UIColor(red: 0.74, green: 0.12, blue: 0.35, alpha: 1)
+        })
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var trainingAccent = Color(uiColor: .systemBlue)
 }
 
 struct TrainingPanel: ViewModifier {
@@ -38,20 +51,21 @@ struct TrainingButton: ViewModifier {
 struct DayTabs: View {
     let selected: TrainingDay
     let select: (TrainingDay) -> Void
+    @Environment(\.trainingAccent) private var accent
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(TrainingDay.allCases) { day in
+            ForEach(selected.mode.days) { day in
                 let isSelected = selected == day
                 Button { select(day) } label: {
                     Text(day.title)
                         .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? TrainingStyle.accent : .secondary)
+                        .foregroundStyle(isSelected ? accent : .secondary)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(Rectangle())
                         .overlay(alignment: .bottom) {
                             if isSelected {
-                                Capsule().fill(TrainingStyle.accent)
+                                Capsule().fill(accent)
                                     .frame(width: 24, height: 2)
                             }
                         }

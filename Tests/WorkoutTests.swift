@@ -9,9 +9,11 @@ struct WorkoutTests {
         let incline = push.exercises[1]
         let pushdown = push.exercises[4]
         let core = Exercise.core[0]
-        let allExercises = TrainingDay.allCases.flatMap(\.exercises) + Exercise.core
-        check(TrainingDay.allCases.allSatisfy { $0.exercises.count == 10 }, "ten choices per day")
-        check(Set(allExercises.map(\.id)).count == allExercises.count, "stable, unique exercise IDs")
+        check(TrainingMode.his.days.allSatisfy { $0.exercises.count == 10 }, "ten choices per original day")
+        for mode in TrainingMode.allCases {
+            let exercises = mode.days.flatMap(\.exercises) + mode.coreExercises
+            check(Set(exercises.map(\.id)).count == exercises.count, "stable, unique exercise IDs within each routine")
+        }
 
         let suite = "thor.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -131,13 +133,16 @@ struct WorkoutTests {
         let startedAt = reloaded.active?.date
         let storageKey = "thor.workouts.v1"
         var oldStorage = try! JSONSerialization.jsonObject(with: defaults.data(forKey: storageKey)!) as! [String: Any]
-        var oldDraft = oldStorage["draft"] as! [String: Any]
+        let drafts = oldStorage.removeValue(forKey: "drafts") as! [Any]
+        var oldDraft = drafts[1] as! [String: Any]
         oldDraft.removeValue(forKey: "completed")
         oldDraft.removeValue(forKey: "suggestedSetIDs")
         oldStorage["draft"] = oldDraft
+        oldStorage.removeValue(forKey: "mode")
         oldStorage["plans"] = ["legs", [activeExercise.id]]
         defaults.set(try! JSONSerialization.data(withJSONObject: oldStorage), forKey: storageKey)
         let upgraded = WorkoutStore(defaults: defaults)
+        check(upgraded.mode == .his, "existing installs default to the original routine")
         check(upgraded.active?.completed == [activeExercise.id], "pre-upgrade logged exercises keep their old done status")
         upgraded.toggleCompletion(for: activeExercise, on: .legs)
         check(upgraded.active?.sets(for: activeExercise) == [original], "pre-upgrade sets stay saved when unchecked")
@@ -160,7 +165,53 @@ struct WorkoutTests {
         check(afterDeletion.active?.id == draftID, "deleting a finished session leaves the draft alone")
         check(afterDeletion.progression(for: bench, on: push).sets.first?.weight == 52.5, "deleting recalculates progression from remaining sessions")
         check(afterDeletion.nextDay == .push, "deleting the newest completed session updates the rotation")
-        print("Thor catalog, logging, history retention and deletion, persistence, and progression checks passed.")
+        checkModes()
+        print("Thor catalog, logging, history, progression, routine isolation, migration, and cardio checks passed.")
+    }
+
+    @MainActor private static func checkModes() {
+        let suite = "thor.tests.modes.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = WorkoutStore(defaults: defaults)
+        let hisHipThrust = TrainingDay.legs.exercises.first { $0.id == "hip-thrust" }!
+        let hersHipThrust = TrainingDay.glutes.exercises[0]
+        let hersCore = TrainingMode.hers.coreExercises[0]
+
+        store.start(.legs)
+        store.save(TrainingSet(reps: 10, weight: 55)!, for: hisHipThrust, on: .legs)
+        store.save(TrainingSet(reps: 11, weight: 0)!, for: Exercise.core[0], on: .legs)
+        store.finish(at: date(1))
+        store.start(.pull, at: date(2))
+        let hisDraftID = store.active?.id
+
+        store.selectMode(.hers)
+        check(store.active == nil && store.nextDay == .glutes, "Hers starts its own rotation without taking over the His draft")
+        check(store.progression(for: hersHipThrust, on: .glutes).action == .start, "shared lifts have separate progression")
+        let startingCore = store.progression(for: hersCore, on: .upper)
+        check(startingCore.action == .start && startingCore.sets.count == 2, "Hers core has its own history and programmed starting sets")
+        store.start(.push)
+        store.saveCardio(minutes: 0, on: .glutes)
+        store.saveCardio(minutes: 15, on: .legs)
+        check(store.active == nil, "invalid cardio and days from a different routine cannot start a workout")
+
+        store.saveCardio(minutes: 12, on: .glutes)
+        let reopened = WorkoutStore(defaults: defaults)
+        check(reopened.mode == .hers && reopened.active?.cardioMinutes == 12, "routine selection and cardio survive relaunch")
+        reopened.finish(at: date(3))
+        check(reopened.nextDay == .upper && reopened.history(for: .glutes).first?.cardioMinutes == 12,
+              "cardio alone is stored and advances the Hers rotation")
+
+        reopened.start(.glutes)
+        reopened.save(TrainingSet(reps: 8, weight: 37.5)!, for: hersHipThrust, on: .glutes)
+        reopened.save(TrainingSet(reps: 9, weight: 0)!, for: hersCore, on: .glutes)
+        reopened.finish(at: date(4))
+        check(reopened.progression(for: hersCore, on: .lower).sets.first?.reps == 9, "core history is shared among Hers days")
+
+        reopened.selectMode(.his)
+        check(reopened.active?.id == hisDraftID && reopened.nextDay == .push, "switching back resumes the original draft and rotation")
+        check(reopened.history(for: .legs).count == 1, "Hers workouts do not overwrite His history")
+        check(reopened.progression(for: hisHipThrust, on: .legs).sets.first?.weight == 55, "Hers loads do not affect His suggestions")
     }
 
     @MainActor private static func record(_ store: WorkoutStore, _ exercise: Exercise, on day: TrainingDay, sets: [(Int, Double)], at date: Date) {
